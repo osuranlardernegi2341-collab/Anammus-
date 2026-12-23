@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Anammus</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#0d2233">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+body{margin:0;overflow:hidden;background:#0d2233;color:#e6f4ff;font:15px system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+canvas{display:block;touch-action:none}
+.p{position:fixed;display:flex;flex-direction:column;gap:8px}
+button,input{font:inherit;padding:11px 14px;border:0;border-radius:8px;background:#21496b;color:#e6f4ff}
+#menu{inset:0;align-items:center;justify-content:center;background:#0d2233f2}
+#menu>*{width:250px;box-sizing:border-box}
+h1{margin:0;font-size:40px;letter-spacing:.12em;text-align:center;color:#e8762d}
+#info{top:calc(8px + env(safe-area-inset-top));left:8px;right:8px;z-index:2;text-align:center;text-shadow:0 1px 3px #000;pointer-events:none}
+#acts{right:12px;bottom:calc(24px + env(safe-area-inset-bottom))}
+#vote{top:80px;right:12px;max-height:55vh;overflow:auto}
+#bKill{background:#b3261e;font-size:20px}
+[hidden]{display:none!important}
+@media(max-height:520px){h1{font-size:24px}button,input{padding:7px 12px}}
+</style>
+<div class="p" id="info"><b id="st"></b><span id="msg"></span></div>
+<div class="p" id="menu">
+<h1>ANAMMUS</h1>
+<input id="nm" placeholder="Adın" maxlength="12">
+<button id="bHost">Sunucu kur</button>
+<input id="code" placeholder="Sunucu kodu" maxlength="5">
+<button id="bJoin">Sunucuya katıl</button>
+<button id="bTest">Test alanı</button>
+<button id="bApp">Uygulama olarak yükle</button>
+</div>
+<div class="p" id="vote"></div>
+<div class="p" id="acts">
+<button id="bStart" hidden>Oyunu başlat</button>
+<button id="bRole" hidden>Rol değiştir</button>
+<button id="bKill" hidden>ÖLDÜR</button>
+<button id="bUse" hidden></button>
+<button id="bMic" hidden>Mikrofon açık</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=s=>document.getElementById(s),T=THREE,R=Math.random,now=()=>Date.now()/1000;
+const COLORS=[0xe8762d,0x2f6fd6,0x35a853,0xd94141,0x8e5bd9,0xe8b931,0x25b6c4,0xe05fa0,0xeeeeee,0x7a5134];
+const ROLES=['Murettebat','Sahtekar','Hain'],NAMES={Murettebat:'MÜRETTEBAT',Sahtekar:'SAHTEKÂR',Hain:'HAİN'};
+const TIPS=['İkili gez, görevleri yap, kimi nerede gördüğünü aklında tut.','Görev yapar gibi dur, yalnız kalanı seç, olay yerinden hemen uzaklaş.','Mürettebat gibi davran, sahtekârları gizlice ele, sona iki kişi kal.'];
+let peer,conn,mic,isHost,test,myId='',code='',myName,role='',mates=[],phase='lobby',alive=true,tasks=0,goal=0,count=1,myDone={},cb=[],bkey='',hold,sayT,target,action,tip=0;
+let bodies=[],votes={},done=0,timer;
+const me={x:4,z:0,r:0},av={},auds={},conns={},P={};
+function say(s,sec=6){$('msg').textContent=s;clearTimeout(sayT);sayT=setTimeout(()=>$('msg').textContent='',sec*1000)}
+
+// Sahne ve kutup istasyonu
+const ren=new T.WebGLRenderer({antialias:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,2));ren.setSize(innerWidth,innerHeight);document.body.prepend(ren.domElement);
+const scene=new T.Scene();scene.background=new T.Color(0x0d2233);scene.fog=new T.Fog(0x0d2233,22,50);
+const cam=new T.PerspectiveCamera(55,innerWidth/innerHeight,.1,100);
+onresize=()=>{ren.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()};
+scene.add(new T.HemisphereLight(0xcfe8ff,0x33465c,.85));
+const sun=new T.DirectionalLight(0xffe2bd,.6);sun.position.set(5,10,4);scene.add(sun);
+const add=(g,c,x,y,z,p=scene)=>{const m=new T.Mesh(g,new T.MeshStandardMaterial({color:c,roughness:.8}));m.position.set(x,y,z);p.add(m);return m};
+const W=[[-8,-6,8,1],[8,-6,8,1],[-12,4,1,10],[12,4,1,10],[0,10,10,1],[0,-15,1,8]],S=[[-18,-14],[18,-14],[-18,14],[18,14],[0,17]];
+const blocked=(x,z)=>!(Math.abs(x)<22&&Math.abs(z)<22)||Math.hypot(x,z)<.8||W.some(([a,b,w,d])=>Math.abs(x-a)<w/2+.4&&Math.abs(z-b)<d/2+.4);
+add(new T.PlaneGeometry(70,70),0xd3e6f3,0,0,0).rotation.x=-Math.PI/2;
+W.forEach(([x,z,w,d])=>{add(new T.BoxGeometry(w,1.6,d),0x8a4b32,x,.8,z);add(new T.BoxGeometry(w+.2,.25,d+.2),0xffffff,x,1.7,z)});
+S.forEach(([x,z])=>{add(new T.BoxGeometry(1.6,1,1),0x33516b,x,.5,z);add(new T.BoxGeometry(1,.6,.15),0x6ff0c0,x,1.35,z);add(new T.CylinderGeometry(.04,.04,1.6),0x222222,x+.6,1.8,z)});
+add(new T.CylinderGeometry(.1,.15,2.2),0x6b4a2f,0,1.1,0);
+add(new T.SphereGeometry(.55,20,10,0,6.3,0,1.6),0xd9a531,0,2,0);
+for(let i=0;i<34;i++){const a=i/34*6.283;add(new T.ConeGeometry(1.3,3+i%3,8),0x1f5c4a,Math.cos(a)*25,1.6,Math.sin(a)*25)}
+const bg=new T.Group();scene.add(bg);
+
+// Karakter: kesit kesit modellenmiş parkalı kâşif
+function loft(Q){
+if(Q[0][1]>Q[Q.length-1][1])Q=Q.slice().reverse();
+const m=Q.length-1,n=m*5,c=20,v=[],ix=[];
+for(let i=0;i<=n;i++){const s=i/n*m,k=Math.min(s|0,m-1),f=s-k,A=Q[k-1]||Q[k],B=Q[k],C=Q[k+1],D=Q[k+2]||C,
+q=B.map((b,j)=>.5*(2*b+(C[j]-A[j])*f+(2*A[j]-5*b+4*C[j]-D[j])*f*f+(3*b-A[j]-3*C[j]+D[j])*f*f*f));
+for(let u=0;u<c;u++){const t=-u/c*6.2832;v.push(q[0]+q[3]*Math.cos(t),q[1],q[2]+q[4]*Math.sin(t))}}
+for(let i=0;i<n;i++)for(let j=0;j<c;j++){const a=i*c+j,b=i*c+(j+1)%c;ix.push(a,a+c,b+c,a,b+c,b)}
+const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.setIndex(ix);g.computeVertexNormals();return g}
+function label(s){const c=document.createElement('canvas');c.width=256;c.height=64;const x=c.getContext('2d');
+x.font='bold 34px system-ui';x.textAlign='center';x.lineWidth=5;x.strokeText(s,128,44);x.fillStyle='#fff';x.fillText(s,128,44);
+const p=new T.Sprite(new T.SpriteMaterial({map:new T.CanvasTexture(c)}));p.scale.set(2,.5,1);p.position.y=2.3;return p}
+function person(col,name){
+const g=new T.Group(),m=new T.Group();g.add(m);m.scale.setScalar(.36);g.limbs=[];
+const L=(q,c,to=m)=>add(loft(q),c,0,0,0,to),
+pivot=y=>{const a=new T.Group(),b=new T.Group();a.position.y=y;b.position.y=-y;a.add(b);m.add(a);g.limbs.push(a);return b};
+L([[0,1.65,0,.02,.02],[0,1.7,0,.75,.55],[0,2.4,0,.68,.5],[0,3.2,0,.82,.56],[0,3.75,0,.75,.5],[0,4.05,0,.3,.28]],col);
+L([[0,3.9,.05,.35,.3],[0,4.2,.08,.66,.62],[0,4.65,.1,.72,.7],[0,5.1,.1,.52,.52],[0,5.35,.1,.02,.02]],col);
+L([[0,4.1,-.38,.02,.02],[0,4.25,-.4,.35,.25],[0,4.6,-.4,.43,.3],[0,4.95,-.38,.3,.22],[0,5.05,-.38,.02,.02]],0xf0c4a0);
+add(new T.TorusGeometry(.49,.13,8,28),0xf3efe6,0,4.57,-.55,m);
+add(new T.TorusGeometry(.43,.16,8,24),0x24406b,0,3.98,0,m).rotation.x=Math.PI/2;
+for(const s of[-1,1]){
+add(new T.TorusGeometry(.14,.045,8,16),0x222222,s*.18,4.68,-.73,m);
+add(new T.SphereGeometry(.13,12,8),0xff9a2e,s*.18,4.68,-.7,m).scale.z=.5;
+const arm=pivot(3.65);
+L([[s*.72,3.75,0,.05,.05],[s*.82,3.65,0,.28,.28],[s*1.02,3,0,.24,.24],[s*1.14,2.35,0,.2,.2]],col,arm);
+L([[s*1.14,2.4,0,.2,.18],[s*1.17,2.15,-.03,.25,.2],[s*1.17,1.9,-.03,.02,.02]],0x222222,arm);
+const leg=pivot(1.9);
+L([[s*.33,1.9,0,.34,.34],[s*.35,1.1,0,.27,.27],[s*.36,.55,0,.25,.25]],0x3a4450,leg);
+L([[s*.36,.75,0,.3,.3],[s*.36,.3,-.05,.32,.42],[s*.36,.02,-.1,.34,.52],[s*.36,0,-.1,.02,.02]],0x5a3a22,leg)}
+if(name)g.add(label(name));return g}
+
+// Sunucu mantığı (yalnızca odayı kuranın cihazında çalışır)
+const living=()=>Object.keys(P).filter(i=>P[i].alive),dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z),
+send=(i,m)=>i===myId?recv(m):conns[i]?.open&&conns[i].send(m),
+all=m=>Object.keys(P).forEach(i=>send(i,m)),
+snap=(i,k,n)=>{const x=Math.cos(k/n*6.283)*4,z=Math.sin(k/n*6.283)*4;Object.assign(P[i],{x,z});send(i,{t:'snap',x,z})};
+function join(id,name){
+if(Object.keys(P).length>=10)return;
+const used=Object.values(P).map(p=>p.c),c=COLORS.findIndex((_,i)=>!used.includes(i));
+P[id]={n:String(name).slice(0,12),c,x:4,z:0,r:0,alive:phase==='lobby',seen:now(),at:now(),b:2,done:{}};
+send(id,{t:'peers',ids:Object.keys(P).filter(i=>i!==id)});send(id,{t:'snap',x:4,z:0})}
+function handle(id,m){
+const p=P[id],t=now();
+if(m.t==='join')return p||join(id,m.name);
+if(!p)return;p.seen=t;
+if(m.t==='pos'){ // hız, ışınlanma ve duvar kontrolü
+p.b=Math.min(p.b+(t-p.at)*7,4);p.at=t;const d=Math.hypot(m.x-p.x,m.z-p.z);
+if(d<=p.b&&!blocked(m.x,m.z)&&(phase!=='meet'||d<.1)){p.b-=d;p.x=m.x;p.z=m.z;p.r=+m.r||0}else send(id,{t:'snap',x:p.x,z:p.z})}
+else if(phase==='play'&&p.alive){
+if(m.t==='kill'){const q=P[m.v];
+if(q&&q!==p&&q.alive&&p.role!=='Murettebat'&&!(p.role==='Sahtekar'&&q.role==='Sahtekar')&&t>p.cd&&dist(p,q)<2.6){
+p.cd=t+(test?2:25);q.alive=false;bodies.push([q.x,q.z,q.c]);send(m.v,{t:'msg',s:'Öldün! Artık hayaletsin.'});check()}}
+else if(m.t==='report'){if(bodies.some(b=>Math.hypot(p.x-b[0],p.z-b[1])<3.5))meet(p.n+' bir ceset buldu')}
+else if(m.t==='bell'){if(!p.used&&Math.hypot(p.x,p.z)<3){p.used=1;meet(p.n+' acil çanını çaldı')}}
+else if(m.t==='task'){const s=S[m.v];
+if(s&&p.role!=='Sahtekar'&&!p.done[m.v]&&t-p.lt>2.5&&Math.hypot(p.x-s[0],p.z-s[1])<3){
+p.done[m.v]=1;p.lt=t;if(p.role==='Murettebat')done++;send(id,{t:'done',v:m.v});check()}}}
+else if(m.t==='vote'&&phase==='meet'&&p.alive&&!(id in votes)&&(m.v==='pas'||P[m.v]?.alive)){
+votes[id]=m.v;if(test||Object.keys(votes).length>=living().length)tally()}}
+function meet(why){
+phase='meet';votes={};bodies=[];const a=living();a.forEach((i,k)=>snap(i,k,a.length));
+all({t:'meet',why,list:a.map(i=>[i,P[i].n])});timer=setTimeout(tally,60000)}
+function tally(){
+if(phase!=='meet')return;clearTimeout(timer);const n={};
+for(const[i,v]of Object.entries(votes))if(P[i]?.alive)n[v]=(n[v]||0)+1;
+const[a,b]=Object.entries(n).sort((x,y)=>y[1]-x[1]);
+const out=a&&a[0]!=='pas'&&a[1]!==b?.[1]&&P[a[0]];
+if(out)out.alive=false;phase='play';for(const i in P)P[i].cd=now()+(test?0:20);
+all({t:'result',s:out?out.n+' istasyondan atıldı.':'Kimse atılmadı.'});check()}
+function check(){
+if(test||phase==='lobby')return;let s=0,h=0,c=0;
+living().forEach(i=>{const r=P[i].role;r==='Sahtekar'?s++:r==='Hain'?h++:c++});
+const w=h&&s+c+h<=2?'Hain':!h&&!s?'Mürettebat':!h&&s>=c?'Sahtekârlar':done>=goal&&'Mürettebat';
+if(w){phase='lobby';clearTimeout(timer);bodies=[];for(const i in P)P[i].alive=true;all({t:'end',w})}}
+function start(){
+const ids=Object.keys(P),n=ids.length;if(phase!=='lobby')return;if(n<4)return say('En az 4 oyuncu gerekli.');
+for(let i=n-1;i>0;i--){const j=R()*(i+1)|0;[ids[i],ids[j]]=[ids[j],ids[i]]}
+const k=n>=8?2:1;done=0;goal=(n-k-1)*3;phase='play';bodies=[];
+ids.forEach((i,x)=>{Object.assign(P[i],{alive:true,done:{},lt:0,used:0,cd:now()+15,role:x<k?'Sahtekar':x===k?'Hain':'Murettebat'});snap(i,x,n)});
+const team=ids.slice(0,k).map(i=>[i,P[i].n]);
+ids.forEach(i=>send(i,{t:'role',role:P[i].role,mates:P[i].role==='Sahtekar'?team:[]}))}
+function drop(i){delete conns[i];if(P[i]){delete P[i];check()}}
+
+// Oyuncu tarafı
+function toHost(m){isHost?handle(myId,m):conn?.open&&conn.send(m)}
+function hook(c){c.on('stream',s=>{const a=auds[c.peer]||(auds[c.peer]=new Audio());a.srcObject=s;a.play().catch(()=>{})})}
+function recv(m){
+if(m.t==='state'){
+phase=m.phase;tasks=m.done;goal=m.goal;count=m.pl.length;const ids={};
+for(const[i,n,c,x,z,r,a]of m.pl){ids[i]=1;let o=av[i];
+if(!o){o=av[i]=person(COLORS[c],n);o.position.set(x,0,z);scene.add(o)}
+o.tx=x;o.tz=z;o.ry=r;o.live=a;if(i===myId)alive=a}
+for(const i in av)if(!ids[i]){scene.remove(av[i]);delete av[i]}
+const k=JSON.stringify(m.bodies);
+if(k!==bkey){bkey=k;cb=m.bodies.slice();while(bg.children[0])bg.remove(bg.children[0]);
+cb.forEach(([x,z,c])=>{const b=person(COLORS[c]);b.position.set(x,.2,z);b.rotation.x=Math.PI/2;bg.add(b)})}}
+else if(m.t==='snap'){me.x=m.x;me.z=m.z}
+else if(m.t==='peers')m.ids.forEach(i=>peer&&hook(peer.call(i,mic)))
+else if(m.t==='role'){role=m.role;mates=m.mates.map(q=>q[0]);myDone={};$('vote').innerHTML='';
+const o=m.mates.filter(q=>q[0]!==myId).map(q=>q[1]);say('Rolün: '+NAMES[role]+(o.length?'. Ortağın: '+o:''))}
+else if(m.t==='meet'){say(m.why+'. Konuşun ve oy verin!',60);$('vote').innerHTML='';
+if(alive)[...m.list,['pas','Pas geç']].forEach(([i,n])=>{const b=document.createElement('button');b.textContent=n;
+b.onclick=()=>{$('vote').innerHTML='';toHost({t:'vote',v:i})};$('vote').append(b)})}
+else if(m.t==='result'){$('vote').innerHTML='';say(m.s)}
+else if(m.t==='end'){role='';$('vote').innerHTML='';say(m.w+' kazandı!')}
+else if(m.t==='done'){myDone[m.v]=1;say('Görev tamam!')}
+else if(m.t==='msg')say(m.s)}
+
+// Menü
+async function boot(){
+myName=$('nm').value.trim()||'Oyuncu'+(R()*90+10|0);
+try{mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
+catch(e){mic=new AudioContext().createMediaStreamDestination().stream;say('Mikrofon açılamadı, sesli sohbet kapalı.')}}
+function enter(){$('menu').hidden=true;$('bMic').hidden=!!test;$('bStart').hidden=!isHost||!!test;$('bRole').hidden=!test}
+function listen(){peer.on('call',c=>{c.answer(mic);hook(c)});
+peer.on('error',e=>say(e.type==='peer-unavailable'?'Bu kodla sunucu yok. Sayfayı yenile.':'Bağlantı hatası: '+e.type,20))}
+$('bHost').onclick=async()=>{await boot();
+code=[...Array(5)].map(()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[R()*32|0]).join('');
+peer=new Peer('ayaz-'+code);listen();
+peer.on('open',id=>{myId=id;isHost=true;enter();handle(id,{t:'join',name:myName})});
+peer.on('connection',c=>{conns[c.peer]=c;c.on('data',d=>d&&handle(c.peer,d));c.on('close',()=>drop(c.peer))})};
+$('bJoin').onclick=async()=>{code=$('code').value.trim().toUpperCase();
+if(code.length!==5)return say('5 haneli sunucu kodunu yaz.');
+await boot();peer=new Peer();listen();
+peer.on('open',id=>{conn=peer.connect('ayaz-'+code,{reliable:true});
+conn.on('open',()=>{myId=id;enter();conn.send({t:'join',name:myName})});conn.on('data',recv);
+conn.on('close',()=>{alert('Sunucu kapandı.');location.reload()})})};
+function practice(){
+const r=ROLES[tip%3];clearTimeout(timer);phase='play';bodies=[];done=0;goal=5;
+Object.keys(P).forEach((i,k)=>Object.assign(P[i],{alive:true,done:{},lt:0,used:0,cd:0,role:k?'Murettebat':r},k?{x:k*5-10,z:5}:{}));
+recv({t:'role',role:r,mates:[]});say(NAMES[r]+': '+TIPS[tip++%3],20)}
+$('bTest').onclick=()=>{test=isHost=true;myId='me';join('me',$('nm').value.trim()||'Sen');
+[1,2,3].forEach(k=>join('k'+k,'Kukla '+k));enter();practice()};
+$('bRole').onclick=practice;$('bStart').onclick=start;
+$('bMic').onclick=()=>{const t=mic.getAudioTracks()[0];t.enabled=!t.enabled;$('bMic').textContent=t.enabled?'Mikrofon açık':'Mikrofon kapalı'};
+$('bKill').onclick=()=>target&&toHost({t:'kill',v:target});
+const use=$('bUse');
+use.onpointerdown=()=>{if(!action)return;const[t,v]=action;if(t!=='task')return toHost({t});
+say('Görev yapılıyor, parmağını çekme…',3);
+hold=setTimeout(()=>role==='Sahtekar'?say('Çalışıyormuş gibi göründün.'):toHost({t,v}),3000)};
+use.onpointerup=use.onpointerleave=use.onpointercancel=()=>clearTimeout(hold);
+use.oncontextmenu=e=>e.preventDefault();
+
+// Kontroller ve döngü
+const key={};let joy,jx=0,jz=0,last=0;
+onkeydown=e=>key[e.code]=1;onkeyup=e=>key[e.code]=0;
+ren.domElement.onpointerdown=e=>joy={id:e.pointerId,x:e.clientX,y:e.clientY};
+addEventListener('pointermove',e=>{if(joy&&e.pointerId===joy.id){jx=(e.clientX-joy.x)/50;jz=(e.clientY-joy.y)/50}});
+const release=e=>{if(joy&&e.pointerId===joy.id){joy=null;jx=jz=0}};
+addEventListener('pointerup',release);addEventListener('pointercancel',release);
+setInterval(()=>{
+if(!myId)return;toHost({t:'pos',x:me.x,z:me.z,r:me.r});
+if(isHost){for(const i in conns)if(P[i]&&now()-P[i].seen>15){conns[i].close();drop(i)}
+all({t:'state',phase,done,goal,bodies,pl:Object.entries(P).map(([i,p])=>[i,p.n,p.c,p.x,p.z,p.r,p.alive])})}},100);
+const at=(x,z)=>Math.hypot(x-me.x,z-me.z);
+function loop(ms){
+requestAnimationFrame(loop);const dt=Math.min((ms-last)/1000,.05);last=ms;
+const dx=jx+(key.KeyD|key.ArrowRight)-(key.KeyA|key.ArrowLeft),dz=jz+(key.KeyS|key.ArrowDown)-(key.KeyW|key.ArrowUp);
+const l=Math.hypot(dx,dz),moving=l>.15&&phase!=='meet'&&$('menu').hidden;
+if(moving){const n=Math.max(l,1),x=me.x+dx/n*5*dt,z=me.z+dz/n*5*dt;
+if(!blocked(x,me.z))me.x=x;if(!blocked(me.x,z))me.z=z;me.r=Math.atan2(-dx,-dz)}
+for(const i in av){const o=av[i],mine=i===myId,walk=mine?moving:Math.hypot(o.tx-o.position.x,o.tz-o.position.z)>.06;
+if(mine){o.position.set(me.x,0,me.z);o.rotation.y=me.r}
+else{o.position.x+=(o.tx-o.position.x)*.25;o.position.z+=(o.tz-o.position.z)*.25;o.rotation.y=o.ry}
+o.visible=o.live||!alive;
+const s=walk?Math.sin(ms/110)*.6:0;o.limbs.forEach((q,k)=>q.rotation.x=(k%3?1:-1)*s);
+const a=auds[i];if(a){ // yakınlık sesi; ölüleri yaşayanlar duymaz
+const d=at(o.position.x,o.position.z),close=phase==='play'&&alive;
+a.muted=(alive&&!o.live)||(close&&d>12);a.volume=close?Math.max(0,1-d/12):1}}
+const playing=phase==='play'&&alive&&role,killer=playing&&role!=='Murettebat';
+target=null;let best=2.5;
+if(killer)for(const i in av){const o=av[i];if(i!==myId&&o.live&&!mates.includes(i)&&at(o.tx,o.tz)<best){best=at(o.tx,o.tz);target=i}}
+$('bStart').hidden=!isHost||!!test||phase!=='lobby';$('bKill').hidden=!killer;$('bKill').style.opacity=target?1:.4;
+action=null;
+if(playing){const s=S.findIndex(([x,z],k)=>!myDone[k]&&at(x,z)<2.8);
+if(cb.some(([x,z])=>at(x,z)<3.2))action=['report',0,'Cesedi ihbar et'];
+else if(at(0,0)<2.8)action=['bell',0,'Acil çanını çal'];
+else if(s>=0)action=['task',s,'Görev yap (basılı tut)']}
+use.hidden=!action;if(action&&use.textContent!==action[2])use.textContent=action[2];
+$('st').textContent=$('menu').hidden?(test?'Test alanı':'Sunucu kodu: '+code)+(role?' | '+NAMES[role]:'')+(alive?'':' | Hayalet')+(phase==='lobby'?' | Oyuncu: '+count:' | Görev: '+tasks+'/'+goal):'';
+cam.position.set(me.x,9,me.z+8);cam.lookAt(me.x,1,me.z);ren.render(scene,cam)}
+requestAnimationFrame(loop);
+// Uygulama olarak kurma
+navigator.serviceWorker?.register('sw.js').catch(()=>{});
+let install;addEventListener('beforeinstallprompt',e=>{e.preventDefault();install=e});
+if(matchMedia('(display-mode: fullscreen),(display-mode: standalone)').matches||navigator.standalone)$('bApp').hidden=true;
+$('bApp').onclick=()=>{if(install){install.prompt();install=null}else say('Tarayıcı menüsünden “Uygulamayı yükle” veya “Ana ekrana ekle” seç.',10)};
+</script>
+</html>
